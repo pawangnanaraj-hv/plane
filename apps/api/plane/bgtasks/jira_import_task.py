@@ -10,6 +10,7 @@ scrubs credentials when the job finishes.
 """
 
 # Python imports
+import io
 from uuid import uuid4
 
 # Django imports
@@ -33,10 +34,13 @@ from plane.db.models import (
     IssueAssignee,
     IssueLabel,
     IssueComment,
-    IssueLink,
     IssueRelation,
     IssueType,
     ProjectIssueType,
+    IssueProperty,
+    IssuePropertyOption,
+    IssuePropertyValue,
+    FileAsset,
     User,
     Workspace,
     WorkspaceMember,
@@ -44,6 +48,7 @@ from plane.db.models import (
     ImportJob,
 )
 from plane.db.models.state import DEFAULT_STATES
+from plane.settings.storage import S3Storage
 from plane.utils.exception_logger import log_exception
 from plane.utils.jira import (
     JiraClient,
@@ -56,6 +61,21 @@ from plane.utils.jira import (
 ADMIN_ROLE = 20
 MEMBER_ROLE = 15
 EXTERNAL_SOURCE = "JIRA"
+
+# Jira custom fields worth recreating as Plane work-item properties. Matched by
+# Jira field *name* (case-insensitive) and resolved to ids at runtime, so the
+# same config works across sites. Overridable via job config "custom_fields".
+DEFAULT_CUSTOM_FIELD_SPECS = [
+    {"name": "Story Points", "type": "DECIMAL", "multi": False},
+    {"name": "Change Impact", "type": "OPTION", "multi": True},
+    {"name": "Region", "type": "OPTION", "multi": False},
+    {"name": "Ticket Source", "type": "OPTION", "multi": False},
+    {"name": "SLA Breached", "type": "OPTION", "multi": False},
+]
+
+# Jira "labels"-type custom fields imported into Plane's native label system
+# rather than as work-item properties.
+DEFAULT_LABEL_FIELD_NAMES = ["Product", "Client"]
 
 
 def _empty_report():
@@ -71,6 +91,8 @@ def _empty_report():
         "comments": 0,
         "attachments": 0,
         "links": 0,
+        "properties": 0,
+        "property_values": 0,
         "errors": [],
         "phase": "queued",
     }
@@ -93,6 +115,11 @@ class JiraImporter:
         self.state_map = self.config.get("state_map", {})
         self.priority_map = self.config.get("priority_map", {})
         self.auto_create_states = self.config.get("auto_create_states", True)
+        # Optional safety caps for a first/trial run (e.g. {"max_issues": 50}).
+        self.limits = self.config.get("limits", {}) or {}
+        # Custom-field config (falls back to the curated defaults).
+        self.custom_field_specs = self.config.get("custom_fields", DEFAULT_CUSTOM_FIELD_SPECS)
+        self.label_field_names = self.config.get("label_fields", DEFAULT_LABEL_FIELD_NAMES)
 
         self.report = _empty_report()
         self.project = None
@@ -111,6 +138,11 @@ class JiraImporter:
         self.issue_by_key = {}
         self._fields_by_key = {}
         self._parent_keys = {}
+        # custom-field lookups
+        self.resolved_custom_fields = []   # specs with a concrete Jira field id
+        self.label_field_ids = []          # Jira field ids -> Plane labels
+        self.plane_properties = {}         # (issue_type_id, field_id) -> IssueProperty
+        self.property_options = {}         # (property_id, value_lower) -> IssuePropertyOption
 
     # -- lifecycle ---------------------------------------------------------
     def run(self):
@@ -124,8 +156,10 @@ class JiraImporter:
         if self.flags.get("components", True):
             self._set_phase("modules")
             self._import_components()
-        self._set_phase("cycles")
-        sprint_map = self._import_cycles()
+        sprint_map = {}
+        if self.flags.get("cycles", True):
+            self._set_phase("cycles")
+            sprint_map = self._import_cycles()
         self._set_phase("work_items")
         self._import_issues()
         self._link_parents()
@@ -138,8 +172,9 @@ class JiraImporter:
         if self.flags.get("links", True):
             self._set_phase("links")
             self._import_links()
-        self._set_phase("cycles_assign")
-        self._assign_sprints(sprint_map)
+        if sprint_map:
+            self._set_phase("cycles_assign")
+            self._assign_sprints(sprint_map)
         self._set_phase("done")
         return self.report
 
@@ -165,11 +200,32 @@ class JiraImporter:
         if not self.project_key:
             raise ValueError("Could not resolve a Jira project for the selected board")
         self.jira_project = self.client.project(self.project_key)
-        # Best-effort discovery of the classic "Epic Link" custom field id.
+        # Best-effort discovery of the classic "Epic Link" custom field id and
+        # the configured custom fields (resolved by name -> id).
         try:
             self.epic_link_field = self.client.epic_link_field_id()
         except Exception as exc:
             self._record_error(f"epic-link field: {exc}")
+        try:
+            self._resolve_custom_fields()
+        except Exception as exc:
+            self._record_error(f"custom fields: {exc}")
+
+    def _resolve_custom_fields(self):
+        """Resolve configured custom-field names to concrete Jira field ids."""
+        by_name = {}
+        for field in self.client.fields():
+            name = (field.get("name") or "").strip().lower()
+            if name and name not in by_name:
+                by_name[name] = field.get("id")
+        for spec in self.custom_field_specs:
+            field_id = spec.get("field_id") or by_name.get(str(spec.get("name", "")).strip().lower())
+            if field_id:
+                self.resolved_custom_fields.append({**spec, "field_id": field_id})
+        for name in self.label_field_names:
+            field_id = by_name.get(str(name).strip().lower())
+            if field_id:
+                self.label_field_ids.append(field_id)
 
     def _unique_identifier(self, base):
         base = "".join(ch for ch in base.upper() if ch.isalnum())[:10] or "PROJ"
@@ -180,22 +236,42 @@ class JiraImporter:
             identifier = f"{base[:8]}{suffix}"
         return identifier
 
+    def _enable_imported_features(self):
+        """Turn on the project tabs for the data we're about to import, so an
+        existing project doesn't hide imported cycles/modules behind off-by-
+        default feature toggles."""
+        updates = []
+        if self.flags.get("cycles", True) and not self.project.cycle_view:
+            self.project.cycle_view = True
+            updates.append("cycle_view")
+        if self.flags.get("components", True) and not self.project.module_view:
+            self.project.module_view = True
+            updates.append("module_view")
+        if updates:
+            self.project.save(update_fields=updates)
+
     def _ensure_project(self):
         target = self.config.get("target", {})
         if target.get("type") == "existing" and target.get("project_id"):
             self.project = Project.objects.get(pk=target["project_id"], workspace=self.workspace)
+            self._enable_imported_features()
             return
 
+        # Option A: one Plane project per *board*, so the external key is the
+        # board id (not the Jira project key, which is shared across boards).
+        board_external_id = str(self.board_id)
         existing = Project.objects.filter(
             workspace=self.workspace,
             external_source=EXTERNAL_SOURCE,
-            external_id=self.project_key,
+            external_id=board_external_id,
         ).first()
         if existing:
             self.project = existing
+            self._enable_imported_features()
             return
 
-        name = (target.get("name") or self.jira_project.get("name") or self.board_name or self.project_key)[:255]
+        # Name the project after the board (the unit users recognise as a team).
+        name = (target.get("name") or self.board_name or self.jira_project.get("name") or self.project_key)[:255]
         identifier = self._unique_identifier(target.get("identifier") or self.project_key or name)
 
         project = Project(
@@ -203,7 +279,13 @@ class JiraImporter:
             identifier=identifier,
             workspace=self.workspace,
             external_source=EXTERNAL_SOURCE,
-            external_id=self.project_key,
+            external_id=board_external_id,
+            # Enable work item types so epics + Jira custom fields can import.
+            is_issue_type_enabled=True,
+            # Surface the features we populate (default off would hide the tabs):
+            # sprints -> Cycles, components -> Modules.
+            cycle_view=self.flags.get("cycles", True),
+            module_view=self.flags.get("components", True),
         )
         project.save(created_by_id=self.initiator_id)
         ProjectIdentifier.objects.create(name=project.identifier, project=project, workspace=self.workspace)
@@ -280,7 +362,7 @@ class JiraImporter:
                     continue
             if not self.auto_create_states:
                 continue
-            group = map_status_group((status.get("statusCategory") or {}).get("key"))
+            group = map_status_group((status.get("statusCategory") or {}).get("key"), name)
             state, created = State.objects.get_or_create(
                 project=self.project,
                 name=name,
@@ -396,17 +478,24 @@ class JiraImporter:
 
     # -- issues ------------------------------------------------------------
     def _import_issues(self):
-        jql = f'project = "{self.project_key}" ORDER BY created ASC'
         request_fields = list(DEFAULT_ISSUE_FIELDS)
         if self.epic_link_field:
             request_fields.append(self.epic_link_field)
+        request_fields.extend(spec["field_id"] for spec in self.resolved_custom_fields)
+        request_fields.extend(self.label_field_ids)
+        max_issues = self.limits.get("max_issues")
+        count = 0
         try:
-            issues = self.client.search_issues(jql, fields=request_fields)
-            for jira_issue in issues:
+            # Option A: pull the board's issues (honours the board filter) rather
+            # than the whole Jira project.
+            for jira_issue in self.client.board_issues(self.board_id, fields=request_fields):
                 try:
                     self._create_issue(jira_issue)
                 except Exception as exc:
                     self._record_error(f"issue {jira_issue.get('key')}: {exc}")
+                count += 1
+                if max_issues and count >= max_issues:
+                    break
         except Exception as exc:
             self._record_error(f"issues: {exc}")
 
@@ -493,6 +582,113 @@ class JiraImporter:
             if module:
                 ModuleIssue.objects.get_or_create(issue=issue, module=module, defaults={"project": self.project})
 
+        # Jira "labels"-type custom fields (Product, Client) -> Plane labels.
+        for field_id in self.label_field_ids:
+            for label_name in fields.get(field_id) or []:
+                if not isinstance(label_name, str) or not label_name:
+                    continue
+                label = self._get_label(label_name)
+                IssueLabel.objects.get_or_create(issue=issue, label=label, defaults={"project": self.project})
+
+        # Jira custom fields (Story Points, Change Impact, ...) -> work-item properties.
+        if self.project.is_issue_type_enabled and getattr(issue, "type_id", None):
+            self._import_issue_custom_fields(issue, fields)
+
+    # -- custom fields -----------------------------------------------------
+    def _get_property(self, issue_type, spec):
+        cache_key = (issue_type.id, spec["field_id"])
+        if cache_key in self.plane_properties:
+            return self.plane_properties[cache_key]
+        prop, created = IssueProperty.objects.get_or_create(
+            issue_type=issue_type,
+            external_source=EXTERNAL_SOURCE,
+            external_id=spec["field_id"],
+            defaults={
+                "project": self.project,
+                "workspace": self.workspace,
+                "name": spec["name"],
+                "display_name": spec["name"],
+                "property_type": spec["type"],
+                "is_multi": bool(spec.get("multi")),
+                "is_active": True,
+            },
+        )
+        self.plane_properties[cache_key] = prop
+        if created:
+            self.report["properties"] += 1
+        return prop
+
+    def _get_property_option(self, prop, value_name, ext_id=None):
+        cache_key = (prop.id, str(value_name).strip().lower())
+        if cache_key in self.property_options:
+            return self.property_options[cache_key]
+        option, _ = IssuePropertyOption.objects.get_or_create(
+            property=prop,
+            name=str(value_name)[:255],
+            defaults={
+                "project": self.project,
+                "workspace": self.workspace,
+                "external_source": EXTERNAL_SOURCE,
+                "external_id": str(ext_id or value_name)[:255],
+            },
+        )
+        self.property_options[cache_key] = option
+        return option
+
+    def _import_issue_custom_fields(self, issue, fields):
+        issue_type = issue.type
+        for spec in self.resolved_custom_fields:
+            raw = fields.get(spec["field_id"])
+            if raw in (None, "", [], {}):
+                continue
+            try:
+                prop = self._get_property(issue_type, spec)
+                if spec["type"] == "DECIMAL":
+                    IssuePropertyValue.objects.update_or_create(
+                        issue=issue,
+                        property=prop,
+                        external_id=spec["field_id"],
+                        defaults={
+                            "project": self.project,
+                            "value_decimal": float(raw),
+                            "external_source": EXTERNAL_SOURCE,
+                        },
+                    )
+                    self.report["property_values"] += 1
+                elif spec["type"] == "OPTION":
+                    values = raw if isinstance(raw, list) else [raw]
+                    for value in values:
+                        name = value.get("value") if isinstance(value, dict) else value
+                        if not name:
+                            continue
+                        ext = value.get("id") if isinstance(value, dict) else None
+                        option = self._get_property_option(prop, name, ext)
+                        IssuePropertyValue.objects.update_or_create(
+                            issue=issue,
+                            property=prop,
+                            external_id=f"{spec['field_id']}:{option.external_id}",
+                            defaults={
+                                "project": self.project,
+                                "value_option": option,
+                                "external_source": EXTERNAL_SOURCE,
+                            },
+                        )
+                        self.report["property_values"] += 1
+                else:  # TEXT / URL fallback
+                    IssuePropertyValue.objects.update_or_create(
+                        issue=issue,
+                        property=prop,
+                        external_id=spec["field_id"],
+                        defaults={
+                            "project": self.project,
+                            "value_text": str(raw),
+                            "external_source": EXTERNAL_SOURCE,
+                        },
+                    )
+                    self.report["property_values"] += 1
+            except Exception as exc:
+                self._record_error(f"custom field {spec['name']} on {issue.external_id}: {exc}")
+
     def _link_parents(self):
         for child_key, parent_key in self._parent_keys.items():
             child = self.issue_by_key.get(child_key)
@@ -530,23 +726,58 @@ class JiraImporter:
             except Exception as exc:
                 self._record_error(f"comments {key}: {exc}")
 
-    # -- attachments (as links) -------------------------------------------
+    # -- attachments (downloaded into Plane storage) ----------------------
     def _import_attachments(self):
+        from django.conf import settings
+
+        max_bytes = self.limits.get("max_attachment_bytes") or getattr(settings, "FILE_SIZE_LIMIT", 5 * 1024 * 1024)
+        storage = None
         for key, issue in self.issue_by_key.items():
             for attachment in self._fields_by_key.get(key, {}).get("attachment", []) or []:
                 url = attachment.get("content")
-                if not url:
+                jira_att_id = str(attachment.get("id") or "")
+                if not url or not jira_att_id:
                     continue
-                _, created = IssueLink.objects.get_or_create(
+                # Idempotent: skip attachments already pulled in a prior run.
+                if FileAsset.objects.filter(
+                    issue=issue, external_source=EXTERNAL_SOURCE, external_id=jira_att_id
+                ).exists():
+                    continue
+                filename = attachment.get("filename") or "attachment"
+                mime = attachment.get("mimeType") or "application/octet-stream"
+                # Skip oversized files (matches Plane's upload limit) instead of
+                # pulling arbitrarily large blobs; note it so it isn't silent.
+                jira_size = attachment.get("size") or 0
+                if jira_size and jira_size > max_bytes:
+                    self._record_error(
+                        f"attachment {key}/{filename}: skipped, {jira_size} bytes > limit {max_bytes}"
+                    )
+                    continue
+                try:
+                    data = self.client.download_attachment(url)
+                except Exception as exc:
+                    self._record_error(f"attachment {key}/{filename}: {exc}")
+                    continue
+                if storage is None:
+                    storage = S3Storage()
+                asset_key = f"{self.workspace.id}/{uuid4().hex}-{filename}"
+                if not storage.upload_file(io.BytesIO(data), asset_key, content_type=mime):
+                    self._record_error(f"attachment upload failed {key}/{filename}")
+                    continue
+                FileAsset.objects.create(
+                    attributes={"name": filename, "type": mime, "size": len(data)},
+                    asset=asset_key,
+                    size=len(data),
+                    workspace=self.workspace,
+                    project=self.project,
                     issue=issue,
-                    url=url,
-                    defaults={
-                        "project": self.project,
-                        "title": attachment.get("filename") or "Attachment",
-                    },
+                    entity_type=FileAsset.EntityTypeContext.ISSUE_ATTACHMENT,
+                    external_source=EXTERNAL_SOURCE,
+                    external_id=jira_att_id,
+                    is_uploaded=True,
+                    created_by_id=self.initiator_id,
                 )
-                if created:
-                    self.report["attachments"] += 1
+                self.report["attachments"] += 1
 
     # -- links -------------------------------------------------------------
     def _import_links(self):
@@ -570,14 +801,20 @@ class JiraImporter:
 
     # -- sprint membership -------------------------------------------------
     def _assign_sprints(self, sprint_map):
+        # Plane surfaces a singular cycle per issue (Issue.cycle_id), so an issue
+        # that rode several Jira sprints is pinned to the first we assign.
+        assigned = set()
         for sprint_id, cycle in sprint_map.items():
             try:
                 for issue_key in self.client.sprint_issue_keys(sprint_id):
                     issue = self.issue_by_key.get(issue_key)
-                    if issue:
-                        CycleIssue.objects.get_or_create(
-                            issue=issue, cycle=cycle, defaults={"project": self.project}
-                        )
+                    if not issue or issue.id in assigned:
+                        continue
+                    if CycleIssue.objects.filter(issue=issue, deleted_at__isnull=True).exists():
+                        assigned.add(issue.id)
+                        continue
+                    CycleIssue.objects.create(issue=issue, cycle=cycle, project=self.project)
+                    assigned.add(issue.id)
             except Exception as exc:
                 self._record_error(f"sprint {sprint_id} membership: {exc}")
 

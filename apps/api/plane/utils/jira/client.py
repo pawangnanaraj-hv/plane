@@ -250,6 +250,33 @@ class JiraClient:
             if page.get("isLast") or not next_token or not issues:
                 break
 
+    def board_issues(self, board_id, fields=None, jql=None, expand="renderedFields", page_size=_MAX_RESULTS):
+        """Yield every issue that matches a board's filter (Option A scope).
+
+        Uses the agile ``/board/{id}/issue`` endpoint, which honours the board's
+        saved filter, so importing one board pulls only that board's issues
+        rather than the whole (possibly 34k-issue) Jira project. Classic
+        ``startAt``/``total`` pagination.
+        """
+        fields = fields or list(DEFAULT_ISSUE_FIELDS)
+        start_at = 0
+        while True:
+            params = {
+                "startAt": start_at,
+                "maxResults": page_size,
+                "fields": ",".join(fields),
+                "expand": expand,
+            }
+            if jql:
+                params["jql"] = jql
+            page = self._request("GET", f"/board/{board_id}/issue", base=AGILE, params=params)
+            issues = page.get("issues", [])
+            for issue in issues:
+                yield issue
+            start_at += len(issues)
+            if not issues or start_at >= page.get("total", 0):
+                break
+
     def issue_count(self, jql):
         """Approximate issue count via the enhanced search endpoint.
 
@@ -276,14 +303,35 @@ class JiraClient:
         return comments
 
     def download_attachment(self, content_url):
-        """Download attachment bytes from a Jira content URL (SSRF-guarded)."""
+        """Download attachment bytes from a Jira content URL (SSRF-guarded).
+
+        Jira's ``/attachment/content`` URL 302-redirects to a signed media-store
+        URL. We don't let requests auto-follow (an open redirect could bounce
+        into the internal network), so we follow hops manually and re-validate
+        each target. The signed URL must be fetched *without* the Jira auth
+        header, which the media store rejects.
+        """
         try:
             validate_url(content_url)
         except ValueError as exc:
             raise JiraError(f"Refusing to download attachment: {exc}")
-        response = self.session.get(
-            content_url, auth=self.auth, timeout=self.timeout, stream=True, allow_redirects=False
-        )
+        url, auth, hops = content_url, self.auth, 0
+        while True:
+            response = self.session.get(
+                url, auth=auth, timeout=self.timeout, stream=True, allow_redirects=False
+            )
+            if response.is_redirect and hops < 5:
+                location = response.headers.get("Location")
+                if not location:
+                    break
+                try:
+                    validate_url(location)
+                except ValueError as exc:
+                    raise JiraError(f"Refusing to follow attachment redirect: {exc}")
+                # Subsequent hop is a pre-signed URL; drop credentials.
+                url, auth, hops = location, None, hops + 1
+                continue
+            break
         if response.status_code >= 400:
             raise JiraError(f"Attachment download failed ({response.status_code})", status_code=response.status_code)
         return response.content

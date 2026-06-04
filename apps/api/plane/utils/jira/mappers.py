@@ -61,13 +61,32 @@ _STATUS_CATEGORY_MAP = {
     "done": StateGroup.COMPLETED.value,
 }
 
+# Jira files resolutions like "Won't Do" and "Duplicate" under the green "done"
+# category, but in Plane they belong in 'cancelled', not 'completed'. Matched on
+# the status *name* (lowercased) and takes precedence over the category.
+_CANCELLED_STATUS_NAMES = {
+    "won't do",
+    "wont do",
+    "won't fix",
+    "wont fix",
+    "duplicate",
+    "cancelled",
+    "canceled",
+    "declined",
+    "rejected",
+    "abandoned",
+}
 
-def map_status_group(status_category_key) -> str:
-    """Map a Jira status category key to a Plane state group.
+
+def map_status_group(status_category_key, status_name=None) -> str:
+    """Map a Jira status to a Plane state group.
 
     Jira status categories: To Do (key 'new'), In Progress ('indeterminate'),
-    Done ('done'). Defaults to 'backlog'.
+    Done ('done'). Certain resolved-but-not-completed status *names* (Won't Do,
+    Duplicate, ...) override the category to 'cancelled'. Defaults to 'backlog'.
     """
+    if status_name and str(status_name).strip().lower() in _CANCELLED_STATUS_NAMES:
+        return StateGroup.CANCELLED.value
     if not status_category_key:
         return StateGroup.BACKLOG.value
     return _STATUS_CATEGORY_MAP.get(str(status_category_key).strip().lower(), StateGroup.BACKLOG.value)

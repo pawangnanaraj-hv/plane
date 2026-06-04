@@ -65,6 +65,8 @@ export type TImportJobReport = {
   comments?: number;
   attachments?: number;
   links?: number;
+  properties?: number;
+  property_values?: number;
   errors?: string[];
   phase?: string;
 };
@@ -99,6 +101,7 @@ export type TJiraImportPayload = TJiraCredentials & {
   priority_map: Record<string, string>;
   auto_create_states: boolean;
   flags: {
+    cycles?: boolean;
     components?: boolean;
     comments?: boolean;
     attachments?: boolean;

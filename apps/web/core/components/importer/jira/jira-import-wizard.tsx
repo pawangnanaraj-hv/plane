@@ -70,7 +70,7 @@ export const JiraImportWizard = observer(function JiraImportWizard(props: Props)
     setUserImport("invite");
     setAutoCreateStates(true);
     setPriorityMap({});
-    setFlags({ components: true, comments: true, attachments: true, links: true });
+    setFlags({ cycles: true, components: true, comments: true, attachments: true, links: true });
   };
 
   const handleClose = () => {
@@ -332,6 +332,7 @@ export const JiraImportWizard = observer(function JiraImportWizard(props: Props)
                 <div className="flex flex-wrap gap-4">
                   {(
                     [
+                      ["cycles", "include_cycles"],
                       ["comments", "include_comments"],
                       ["attachments", "include_attachments"],
                       ["components", "include_components"],
@@ -442,7 +443,16 @@ export const JiraImportWizard = observer(function JiraImportWizard(props: Props)
                 <span>{userImport === "invite" ? metadata.users.length : 0}</span>
                 <span className="text-tertiary">{t("workspace_settings.settings.imports.jira.review.work_items")}</span>
                 <span>{metadata.issue_count}</span>
+                <span className="text-tertiary">{t("workspace_settings.settings.imports.jira.review.cycles")}</span>
+                <span>{flags.cycles ? (metadata.sprints?.length ?? 0) : 0}</span>
               </div>
+              <p className="text-11 text-tertiary">
+                {(metadata.sprints?.length ?? 0) > 0
+                  ? t("workspace_settings.settings.imports.jira.select.sprints_detected", {
+                      count: metadata.sprints.length,
+                    })
+                  : t("workspace_settings.settings.imports.jira.select.sprints_none")}
+              </p>
             </div>
           )}
         </div>
