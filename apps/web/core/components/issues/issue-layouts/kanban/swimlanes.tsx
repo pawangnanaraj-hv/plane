@@ -19,6 +19,7 @@ import type {
   TIssueGroupByOptions,
   TIssueOrderByOptions,
 } from "@plane/types";
+import { EIssuesStoreType } from "@plane/types";
 import { Row } from "@plane/ui";
 // hooks
 import { useIssueStoreType } from "@/hooks/use-issue-layout-store";
@@ -290,18 +291,29 @@ export const KanBanSwimLanes = observer(function KanBanSwimLanes(props: IKanBanS
   // store hooks
   const storeType = useIssueStoreType();
   // derived values
-  const groupByList = getGroupByColumns({
-    groupBy: group_by as GroupByColumnTypes,
-    includeNone: true,
-    isWorkspaceLevel: isWorkspaceLevel(storeType),
-    isEpic: isEpic,
-  });
-  const subGroupByList = getGroupByColumns({
-    groupBy: sub_group_by as GroupByColumnTypes,
-    includeNone: true,
-    isWorkspaceLevel: isWorkspaceLevel(storeType),
-    isEpic: isEpic,
-  });
+  // In a cycle (sprint) board, hide the Backlog state-group column/lane.
+  const dropBacklog = (columns: IGroupByColumn[] | undefined, groupBy: TIssueGroupByOptions | undefined) =>
+    storeType === EIssuesStoreType.CYCLE && groupBy === "state_detail.group"
+      ? columns?.filter((column) => column.id !== "backlog")
+      : columns;
+  const groupByList = dropBacklog(
+    getGroupByColumns({
+      groupBy: group_by as GroupByColumnTypes,
+      includeNone: true,
+      isWorkspaceLevel: isWorkspaceLevel(storeType),
+      isEpic: isEpic,
+    }),
+    group_by
+  );
+  const subGroupByList = dropBacklog(
+    getGroupByColumns({
+      groupBy: sub_group_by as GroupByColumnTypes,
+      includeNone: true,
+      isWorkspaceLevel: isWorkspaceLevel(storeType),
+      isEpic: isEpic,
+    }),
+    sub_group_by
+  );
 
   if (!groupByList || !subGroupByList) return null;
 

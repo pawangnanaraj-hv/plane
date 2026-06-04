@@ -27,7 +27,7 @@ export const STATE_GROUPS: {
   },
   unstarted: {
     key: "unstarted",
-    label: "Unstarted",
+    label: "To Do",
     defaultStateName: "Todo",
     color: "#3f76ff",
   },
