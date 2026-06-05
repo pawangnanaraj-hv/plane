@@ -71,11 +71,16 @@ DEFAULT_CUSTOM_FIELD_SPECS = [
     {"name": "Region", "type": "OPTION", "multi": False},
     {"name": "Ticket Source", "type": "OPTION", "multi": False},
     {"name": "SLA Breached", "type": "OPTION", "multi": False},
+    # Client/Product are Jira "labels"-type fields, imported as their own
+    # multi-select fields (not dumped into the shared label pool).
+    {"name": "Product", "type": "OPTION", "multi": True},
+    {"name": "Client", "type": "OPTION", "multi": True},
 ]
 
-# Jira "labels"-type custom fields imported into Plane's native label system
-# rather than as work-item properties.
-DEFAULT_LABEL_FIELD_NAMES = ["Product", "Client"]
+# Jira "labels"-type custom fields imported into Plane's native (shared) label
+# system rather than as their own work-item property. Empty by default - add a
+# field name here only if you want its values mixed into project labels.
+DEFAULT_LABEL_FIELD_NAMES = []
 
 
 def _empty_report():
