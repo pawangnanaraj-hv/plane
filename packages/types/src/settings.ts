@@ -29,6 +29,7 @@ export type TProjectSettingsTabs =
   | "features_intake"
   | "states"
   | "labels"
+  | "fields"
   | "work_item_types"
   | "estimates"
   | "automations";

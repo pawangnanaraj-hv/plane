@@ -93,6 +93,13 @@ export const PROJECT_SETTINGS: Record<TProjectSettingsTabs, TProjectSettingsItem
     access: [EUserProjectRoles.ADMIN, EUserProjectRoles.MEMBER],
     highlight: (pathname: string, baseUrl: string) => pathname === `${baseUrl}/labels/`,
   },
+  fields: {
+    key: "fields",
+    i18n_label: "project_settings.fields.title",
+    href: `/fields`,
+    access: [EUserProjectRoles.ADMIN, EUserProjectRoles.MEMBER],
+    highlight: (pathname: string, baseUrl: string) => pathname === `${baseUrl}/fields/`,
+  },
   work_item_types: {
     key: "work_item_types",
     i18n_label: "project_settings.work_item_types.title",
@@ -130,6 +137,7 @@ export const GROUPED_PROJECT_SETTINGS: Record<PROJECT_SETTINGS_CATEGORY, TProjec
   [PROJECT_SETTINGS_CATEGORY.WORK_STRUCTURE]: [
     PROJECT_SETTINGS["states"],
     PROJECT_SETTINGS["labels"],
+    PROJECT_SETTINGS["fields"],
     PROJECT_SETTINGS["work_item_types"],
     PROJECT_SETTINGS["estimates"],
   ],

@@ -55,6 +55,30 @@
         "error": "Error while updating the label"
       }
     },
+    "fields": {
+      "title": "Fields",
+      "heading": "Custom fields",
+      "description": "Multi-select and other custom fields on your work items — like Client and Product.",
+      "on_types": "On",
+      "no_options": "No values yet",
+      "manage_hint": "Create or edit these under Work item types.",
+      "empty": "No custom fields yet. They appear here automatically on import, or add them under Work item types.",
+      "add_value": "Add value",
+      "value_placeholder": "Value name",
+      "delete_confirm": "Delete the value \"{value}\" from this field?",
+      "toasts": {
+        "add_error": "Could not add the value.",
+        "rename_error": "Could not rename the value.",
+        "delete_error": "Could not delete the value.",
+        "add_type_error": "Could not add the field to that type.",
+        "remove_type_error": "Could not remove the field from that type."
+      },
+      "types_label": "Types",
+      "values_label": "Values",
+      "add_type": "Add this field to this work item type",
+      "remove_type": "Remove this field from this work item type",
+      "remove_last_type_confirm": "\"{field}\" is only on this type. Removing it deletes the field entirely. Continue?"
+    },
     "estimates": {
       "heading": "Estimates",
       "description": "Set up estimation systems to track and communicate the effort required for each work item.",

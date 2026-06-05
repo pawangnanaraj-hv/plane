@@ -136,6 +136,23 @@ export class IssueTypeService extends APIService {
       });
   }
 
+  async updateOption(
+    workspaceSlug: string,
+    projectId: string,
+    propertyId: string,
+    optionId: string,
+    data: Partial<TIssuePropertyOption>
+  ): Promise<TIssuePropertyOption> {
+    return this.patch(
+      `${this.base(workspaceSlug, projectId)}/issue-properties/${propertyId}/options/${optionId}/`,
+      data
+    )
+      .then((res) => res?.data)
+      .catch((error) => {
+        throw error?.response?.data;
+      });
+  }
+
   async destroyOption(workspaceSlug: string, projectId: string, propertyId: string, optionId: string): Promise<void> {
     return this.delete(`${this.base(workspaceSlug, projectId)}/issue-properties/${propertyId}/options/${optionId}/`)
       .then((res) => res?.data)
