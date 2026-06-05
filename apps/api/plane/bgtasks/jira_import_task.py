@@ -40,6 +40,8 @@ from plane.db.models import (
     IssueProperty,
     IssuePropertyOption,
     IssuePropertyValue,
+    Estimate,
+    EstimatePoint,
     FileAsset,
     User,
     Workspace,
@@ -98,6 +100,8 @@ def _empty_report():
         "links": 0,
         "properties": 0,
         "property_values": 0,
+        "estimates": 0,
+        "estimated_items": 0,
         "errors": [],
         "phase": "queued",
     }
@@ -148,6 +152,11 @@ class JiraImporter:
         self.label_field_ids = []          # Jira field ids -> Plane labels
         self.plane_properties = {}         # (issue_type_id, field_id) -> IssueProperty
         self.property_options = {}         # (property_id, value_lower) -> IssuePropertyOption
+        # estimation: Jira story points -> Plane native estimate (when the project
+        # estimates in points rather than time). Decided by _detect_estimation().
+        self.story_points_field_id = None
+        self.use_story_points_estimate = False
+        self._story_points_by_issue = {}   # plane issue id -> float story points
 
     # -- lifecycle ---------------------------------------------------------
     def run(self):
@@ -165,9 +174,13 @@ class JiraImporter:
         if self.flags.get("cycles", True):
             self._set_phase("cycles")
             sprint_map = self._import_cycles()
+        self._detect_estimation()
         self._set_phase("work_items")
         self._import_issues()
         self._link_parents()
+        if self.use_story_points_estimate:
+            self._set_phase("estimates")
+            self._import_estimates()
         if self.flags.get("comments", True):
             self._set_phase("comments")
             self._import_comments()
@@ -231,6 +244,45 @@ class JiraImporter:
             field_id = by_name.get(str(name).strip().lower())
             if field_id:
                 self.label_field_ids.append(field_id)
+        # Story Points is needed for native-estimate detection regardless of how
+        # it is otherwise mapped.
+        self.story_points_field_id = by_name.get("story points")
+
+    def _detect_estimation(self):
+        """Decide whether this project estimates in story points (-> Plane native
+        estimate) or in time. Rule: if issues set story points but original
+        estimate is effectively zero, the project uses story points.
+        """
+        if not self.story_points_field_id:
+            return
+        sp_seen = False
+        time_seen = False
+        sampled = 0
+        try:
+            for jira_issue in self.client.board_issues(
+                self.board_id,
+                fields=[self.story_points_field_id, "timeoriginalestimate"],
+                expand="",
+            ):
+                fields = jira_issue.get("fields", {}) or {}
+                sp = fields.get(self.story_points_field_id)
+                time_estimate = fields.get("timeoriginalestimate")
+                if sp is not None and float(sp) > 0:
+                    sp_seen = True
+                if time_estimate is not None and float(time_estimate) > 0:
+                    time_seen = True
+                sampled += 1
+                if sampled >= 300:
+                    break
+        except Exception as exc:
+            self._record_error(f"estimation detection: {exc}")
+            return
+        self.use_story_points_estimate = sp_seen and not time_seen
+        if self.use_story_points_estimate:
+            # Story points become the native estimate, not a duplicate number field.
+            self.resolved_custom_fields = [
+                spec for spec in self.resolved_custom_fields if spec.get("field_id") != self.story_points_field_id
+            ]
 
     def _unique_identifier(self, base):
         base = "".join(ch for ch in base.upper() if ch.isalnum())[:10] or "PROJ"
@@ -488,6 +540,10 @@ class JiraImporter:
             request_fields.append(self.epic_link_field)
         request_fields.extend(spec["field_id"] for spec in self.resolved_custom_fields)
         request_fields.extend(self.label_field_ids)
+        # Story points feed the native estimate, so keep requesting them even
+        # though they are no longer a custom field in that mode.
+        if self.use_story_points_estimate and self.story_points_field_id not in request_fields:
+            request_fields.append(self.story_points_field_id)
         max_issues = self.limits.get("max_issues")
         count = 0
         try:
@@ -598,6 +654,99 @@ class JiraImporter:
         # Jira custom fields (Story Points, Change Impact, ...) -> work-item properties.
         if self.project.is_issue_type_enabled and getattr(issue, "type_id", None):
             self._import_issue_custom_fields(issue, fields)
+
+        # Story points are collected for the native estimate (set in a later phase).
+        if self.use_story_points_estimate and self.story_points_field_id:
+            sp = fields.get(self.story_points_field_id)
+            if sp is not None:
+                try:
+                    self._story_points_by_issue[issue.id] = float(sp)
+                except (TypeError, ValueError):
+                    pass
+
+    # -- estimates (story points) ------------------------------------------
+    def _import_estimates(self):
+        values = sorted({v for v in self._story_points_by_issue.values() if v is not None})
+        if not values:
+            return
+
+        def fmt(value):
+            return str(int(value)) if float(value).is_integer() else str(value)
+
+        try:
+            estimate, _ = Estimate.objects.get_or_create(
+                project=self.project,
+                name="Story Points",
+                defaults={"workspace": self.workspace, "type": "points", "last_used": True},
+            )
+            point_by_value = {}
+            for index, value in enumerate(values):
+                point, created = EstimatePoint.objects.get_or_create(
+                    estimate=estimate,
+                    value=fmt(value),
+                    defaults={"project": self.project, "workspace": self.workspace, "key": index},
+                )
+                point_by_value[value] = point
+                if created:
+                    self.report["estimates"] += 1
+            # Activate the estimate on the project so velocity/burndown use it.
+            if self.project.estimate_id != estimate.id:
+                self.project.estimate = estimate
+                self.project.save(update_fields=["estimate"])
+            # Pin each issue to its point.
+            for issue_id, value in self._story_points_by_issue.items():
+                point = point_by_value.get(value)
+                if point:
+                    Issue.all_objects.filter(pk=issue_id).update(estimate_point=point)
+                    self.report["estimated_items"] += 1
+        except Exception as exc:
+            self._record_error(f"estimates: {exc}")
+
+    def resync_estimates(self):
+        """Reconcile native estimates on an already-imported project.
+
+        Repeatable, lightweight alternative to a full re-import: re-pull each
+        existing issue's current story points keyed by Jira key (cursor-paginated
+        ``issuekey in (...)`` search, which can't skip like board offset paging),
+        (re)assign estimate points, and clear estimates for issues that lost their
+        story points in Jira. Caller must supply a fresh client/token.
+        """
+        self._resolve_board()
+        self._ensure_project()
+        self._detect_estimation()
+        if not (self.use_story_points_estimate and self.story_points_field_id):
+            return self.report
+
+        issues = {
+            issue.external_id: issue
+            for issue in Issue.all_objects.filter(
+                project=self.project, external_source=EXTERNAL_SOURCE, deleted_at__isnull=True
+            )
+        }
+        keys = list(issues.keys())
+        for start in range(0, len(keys), 100):
+            batch = keys[start : start + 100]
+            jql = "issuekey in (" + ",".join(batch) + ")"
+            try:
+                for jira_issue in self.client.search_issues(jql, fields=[self.story_points_field_id], expand=""):
+                    issue = issues.get(jira_issue.get("key"))
+                    sp = (jira_issue.get("fields") or {}).get(self.story_points_field_id)
+                    if issue and sp is not None:
+                        try:
+                            self._story_points_by_issue[issue.id] = float(sp)
+                        except (TypeError, ValueError):
+                            pass
+            except Exception as exc:
+                self._record_error(f"estimate resync: {exc}")
+
+        self.issue_by_key = issues
+        self._import_estimates()
+        # Clear estimates for issues no longer pointed in Jira (true sync).
+        estimated_ids = set(self._story_points_by_issue.keys())
+        Issue.all_objects.filter(project=self.project, estimate_point__isnull=False).exclude(
+            id__in=estimated_ids
+        ).update(estimate_point=None)
+        return self.report
 
     # -- custom fields -----------------------------------------------------
     def _get_property(self, issue_type, spec):

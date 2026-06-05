@@ -255,27 +255,41 @@ class JiraClient:
 
         Uses the agile ``/board/{id}/issue`` endpoint, which honours the board's
         saved filter, so importing one board pulls only that board's issues
-        rather than the whole (possibly 34k-issue) Jira project. Classic
-        ``startAt``/``total`` pagination.
+        rather than the whole (possibly 34k-issue) Jira project.
+
+        The endpoint is ``startAt``/``total`` offset-paginated and ordered by the
+        board's (mutable) rank, so if the board is reordered mid-scan a window can
+        skip or repeat issues. We guard that: dedupe by key across windows and
+        re-scan (up to a few passes) until we have reached the reported ``total``,
+        then yield the complete, de-duplicated set.
         """
         fields = fields or list(DEFAULT_ISSUE_FIELDS)
-        start_at = 0
-        while True:
-            params = {
-                "startAt": start_at,
-                "maxResults": page_size,
-                "fields": ",".join(fields),
-                "expand": expand,
-            }
-            if jql:
-                params["jql"] = jql
-            page = self._request("GET", f"/board/{board_id}/issue", base=AGILE, params=params)
-            issues = page.get("issues", [])
-            for issue in issues:
-                yield issue
-            start_at += len(issues)
-            if not issues or start_at >= page.get("total", 0):
+        collected = {}
+        expected = 0
+        for _ in range(_MAX_RETRIES):
+            start_at = 0
+            while True:
+                params = {
+                    "startAt": start_at,
+                    "maxResults": page_size,
+                    "fields": ",".join(fields),
+                    "expand": expand,
+                }
+                if jql:
+                    params["jql"] = jql
+                page = self._request("GET", f"/board/{board_id}/issue", base=AGILE, params=params)
+                issues = page.get("issues", [])
+                expected = max(expected, page.get("total", 0))
+                for issue in issues:
+                    collected[issue["key"]] = issue
+                start_at += len(issues)
+                if not issues or start_at >= page.get("total", 0):
+                    break
+            # Complete once we've gathered every issue the board reports.
+            if len(collected) >= expected:
                 break
+        for issue in collected.values():
+            yield issue
 
     def issue_count(self, jql):
         """Approximate issue count via the enhanced search endpoint.
