@@ -137,10 +137,13 @@
             "project_identifier": "Identifier",
             "select_project": "Select a project",
             "include": "Include",
+            "include_cycles": "Sprints",
             "include_comments": "Comments",
-            "include_attachments": "Attachments (as links)",
+            "include_attachments": "Attachments",
             "include_components": "Components as modules",
-            "include_links": "Linked issues"
+            "include_links": "Linked issues",
+            "sprints_detected": "{count} sprints detected on this board → will import as Plane sprints.",
+            "sprints_none": "This board has no sprints (Kanban boards don't use them), so no sprints will be created."
           },
           "users": {
             "summary": "{matched} of {total} users matched by email.",
@@ -160,6 +163,7 @@
             "target": "Target project",
             "users": "Users",
             "work_items": "Work items",
+            "cycles": "Sprints",
             "confirm": "Start import"
           },
           "toasts": {

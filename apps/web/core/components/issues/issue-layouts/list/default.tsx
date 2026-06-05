@@ -22,6 +22,7 @@ import type {
   IGroupByColumn,
   TIssueKanbanFilters,
 } from "@plane/types";
+import { EIssuesStoreType } from "@plane/types";
 // components
 import { MultipleSelectGroup } from "@/components/core/multiple-select";
 // hooks
@@ -87,12 +88,17 @@ export const List = observer(function List(props: IList) {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const groups = getGroupByColumns({
+  const allGroups = getGroupByColumns({
     groupBy: group_by as GroupByColumnTypes,
     includeNone: true,
     isWorkspaceLevel: isWorkspaceLevel(storeType),
     isEpic: isEpic,
   });
+  // In a cycle (sprint) view, hide the Backlog state-group, matching the board.
+  const groups =
+    storeType === EIssuesStoreType.CYCLE && group_by === "state_detail.group"
+      ? allGroups?.filter((group) => group.id !== "backlog")
+      : allGroups;
 
   // Enable Auto Scroll for Main Kanban
   useEffect(() => {
@@ -111,7 +117,7 @@ export const List = observer(function List(props: IList) {
 
   const getGroupIndex = (groupId: string | undefined) => groups.findIndex(({ id }) => id === groupId);
 
-  const is_list = group_by === null ? true : false;
+  const is_list = group_by === null;
 
   // create groupIds array and entities object for bulk ops
   const groupIds = groups.map((g) => g.id);

@@ -94,7 +94,7 @@ class JiraMetadataEndpoint(BaseAPIView):
                     statuses[st["id"]] = {
                         "id": st["id"],
                         "name": st["name"],
-                        "suggested_group": map_status_group((st.get("statusCategory") or {}).get("key")),
+                        "suggested_group": map_status_group((st.get("statusCategory") or {}).get("key"), st["name"]),
                     }
             priorities = [
                 {"id": p.get("id"), "name": p.get("name"), "suggested_priority": map_priority(p.get("name"))}

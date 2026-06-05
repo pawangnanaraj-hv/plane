@@ -18,6 +18,7 @@ import type {
   TIssueGroupByOptions,
   TIssueOrderByOptions,
 } from "@plane/types";
+import { EIssuesStoreType } from "@plane/types";
 // constants
 import { ContentWrapper } from "@plane/ui";
 // components
@@ -106,12 +107,19 @@ export const KanBan = observer(function KanBan(props: IKanBan) {
 
   const { getIsWorkflowWorkItemCreationDisabled } = useWorkFlowFDragNDrop(group_by, sub_group_by);
 
-  const list = getGroupByColumns({
+  const columns = getGroupByColumns({
     groupBy: group_by as GroupByColumnTypes,
     includeNone: true,
     isWorkspaceLevel: isWorkspaceLevel(storeType),
     isEpic: isEpic,
   });
+
+  // In a cycle (sprint) board, hide the Backlog state-group column - a sprint
+  // board mirrors Jira, where backlog lives outside the sprint.
+  const list =
+    storeType === EIssuesStoreType.CYCLE && group_by === "state_detail.group"
+      ? columns?.filter((column) => column.id !== "backlog")
+      : columns;
 
   if (!list) return null;
 

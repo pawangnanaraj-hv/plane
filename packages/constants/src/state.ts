@@ -27,7 +27,7 @@ export const STATE_GROUPS: {
   },
   unstarted: {
     key: "unstarted",
-    label: "Unstarted",
+    label: "To Do",
     defaultStateName: "Todo",
     color: "#3f76ff",
   },
@@ -36,6 +36,12 @@ export const STATE_GROUPS: {
     label: "Started",
     defaultStateName: "In Progress",
     color: "#f59e0b",
+  },
+  review: {
+    key: "review",
+    label: "To be Reviewed",
+    defaultStateName: "In Review",
+    color: "#8b5cf6",
   },
   completed: {
     key: "completed",
@@ -57,6 +63,7 @@ export const PENDING_STATE_GROUPS = [
   STATE_GROUPS.backlog.key,
   STATE_GROUPS.unstarted.key,
   STATE_GROUPS.started.key,
+  STATE_GROUPS.review.key,
   STATE_GROUPS.cancelled.key,
 ];
 
@@ -76,6 +83,11 @@ export const STATE_DISTRIBUTION = {
     issues: "started_issues",
     points: "started_estimate_points",
   },
+  [STATE_GROUPS.review.key]: {
+    key: STATE_GROUPS.review.key,
+    issues: "review_issues",
+    points: "review_estimate_points",
+  },
   [STATE_GROUPS.completed.key]: {
     key: STATE_GROUPS.completed.key,
     issues: "completed_issues",
@@ -93,6 +105,11 @@ export const PROGRESS_STATE_GROUPS_DETAILS = [
     key: "completed_issues",
     title: "Completed",
     color: "#16A34A",
+  },
+  {
+    key: "review_issues",
+    title: "To be Reviewed",
+    color: "#8B5CF6",
   },
   {
     key: "started_issues",
