@@ -689,7 +689,14 @@ class JiraImporter:
                 point_by_value[value] = point
                 if created:
                     self.report["estimates"] += 1
-            # Activate the estimate on the project so velocity/burndown use it.
+            # Make this the project's sole active estimate. The UI resolves the
+            # active estimate as the one flagged last_used, so a second flagged
+            # estimate (e.g. a default created in the UI) would shadow ours and
+            # the issues' points would map to nothing.
+            Estimate.objects.filter(project=self.project).exclude(id=estimate.id).update(last_used=False)
+            if not estimate.last_used:
+                estimate.last_used = True
+                estimate.save(update_fields=["last_used"])
             if self.project.estimate_id != estimate.id:
                 self.project.estimate = estimate
                 self.project.save(update_fields=["estimate"])
