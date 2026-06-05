@@ -20,6 +20,7 @@ const iconComponents = {
   cancelled: CancelledGroupIcon,
   completed: CompletedGroupIcon,
   started: StartedGroupIcon,
+  review: StartedGroupIcon,
   unstarted: UnstartedGroupIcon,
 };
 

@@ -77,16 +77,36 @@ _CANCELLED_STATUS_NAMES = {
     "abandoned",
 }
 
+# Jira review statuses sit in the "indeterminate" (In Progress) category, but in
+# Plane they belong in the dedicated 'review' group. Matched on the status name.
+_REVIEW_STATUS_NAMES = {
+    "to be reviewed",
+    "in review",
+    "under review",
+    "review",
+    "code review",
+    "peer review",
+    "mr review",
+    "pr review",
+    "ready for review",
+    "in qa",
+    "qa review",
+}
+
 
 def map_status_group(status_category_key, status_name=None) -> str:
     """Map a Jira status to a Plane state group.
 
     Jira status categories: To Do (key 'new'), In Progress ('indeterminate'),
-    Done ('done'). Certain resolved-but-not-completed status *names* (Won't Do,
-    Duplicate, ...) override the category to 'cancelled'. Defaults to 'backlog'.
+    Done ('done'). Certain status *names* override the category: resolutions like
+    Won't Do / Duplicate -> 'cancelled', and review statuses -> 'review'.
+    Defaults to 'backlog'.
     """
-    if status_name and str(status_name).strip().lower() in _CANCELLED_STATUS_NAMES:
+    name = str(status_name).strip().lower() if status_name else ""
+    if name in _CANCELLED_STATUS_NAMES:
         return StateGroup.CANCELLED.value
+    if name in _REVIEW_STATUS_NAMES:
+        return StateGroup.REVIEW.value
     if not status_category_key:
         return StateGroup.BACKLOG.value
     return _STATUS_CATEGORY_MAP.get(str(status_category_key).strip().lower(), StateGroup.BACKLOG.value)

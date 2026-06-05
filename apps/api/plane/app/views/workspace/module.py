@@ -81,7 +81,31 @@ class WorkspaceModulesEndpoint(BaseAPIView):
                 )
             )
             .annotate(
+                review_issues=Count(
+                    "issue_module",
+                    filter=Q(
+                        issue_module__issue__state__group="review",
+                        issue_module__issue__archived_at__isnull=True,
+                        issue_module__issue__is_draft=False,
+                        issue_module__deleted_at__isnull=True,
+                    ),
+                    distinct=True,
+                )
+            )
+            .annotate(
                 unstarted_issues=Count(
+                    "issue_module",
+                    filter=Q(
+                        issue_module__issue__state__group="unstarted",
+                        issue_module__issue__archived_at__isnull=True,
+                        issue_module__issue__is_draft=False,
+                        issue_module__deleted_at__isnull=True,
+                    ),
+                    distinct=True,
+                )
+            )
+            .annotate(
+                unreview_issues=Count(
                     "issue_module",
                     filter=Q(
                         issue_module__issue__state__group="unstarted",

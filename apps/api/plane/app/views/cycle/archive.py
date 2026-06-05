@@ -68,6 +68,17 @@ class CycleArchiveUnarchiveEndpoint(BaseAPIView):
             .annotate(unstarted_estimate_point=Sum(Cast("estimate_point__value", FloatField())))
             .values("unstarted_estimate_point")[:1]
         )
+        unreview_estimate_point = (
+            Issue.issue_objects.filter(
+                estimate_point__estimate__type="points",
+                state__group="unstarted",
+                issue_cycle__cycle_id=OuterRef("pk"),
+                issue_cycle__deleted_at__isnull=True,
+            )
+            .values("issue_cycle__cycle_id")
+            .annotate(unreview_estimate_point=Sum(Cast("estimate_point__value", FloatField())))
+            .values("unreview_estimate_point")[:1]
+        )
         started_estimate_point = (
             Issue.issue_objects.filter(
                 estimate_point__estimate__type="points",
@@ -182,7 +193,31 @@ class CycleArchiveUnarchiveEndpoint(BaseAPIView):
                 )
             )
             .annotate(
+                review_issues=Count(
+                    "issue_cycle__issue__id",
+                    distinct=True,
+                    filter=Q(
+                        issue_cycle__issue__state__group="review",
+                        issue_cycle__issue__archived_at__isnull=True,
+                        issue_cycle__issue__is_draft=False,
+                        issue_cycle__issue__deleted_at__isnull=True,
+                    ),
+                )
+            )
+            .annotate(
                 unstarted_issues=Count(
+                    "issue_cycle__issue__id",
+                    distinct=True,
+                    filter=Q(
+                        issue_cycle__issue__state__group="unstarted",
+                        issue_cycle__issue__archived_at__isnull=True,
+                        issue_cycle__issue__is_draft=False,
+                        issue_cycle__issue__deleted_at__isnull=True,
+                    ),
+                )
+            )
+            .annotate(
+                unreview_issues=Count(
                     "issue_cycle__issue__id",
                     distinct=True,
                     filter=Q(
@@ -246,6 +281,12 @@ class CycleArchiveUnarchiveEndpoint(BaseAPIView):
             .annotate(
                 started_estimate_points=Coalesce(
                     Subquery(started_estimate_point),
+                    Value(0, output_field=FloatField()),
+                )
+            )
+            .annotate(
+                review_estimate_points=Coalesce(
+                    Subquery(review_estimate_point),
                     Value(0, output_field=FloatField()),
                 )
             )

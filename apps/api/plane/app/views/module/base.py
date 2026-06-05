@@ -113,6 +113,16 @@ class ModuleViewSet(BaseViewSet):
             .annotate(cnt=Count("pk"))
             .values("cnt")
         )
+        review_issues = (
+            Issue.issue_objects.filter(
+                state__group="review",
+                issue_module__module_id=OuterRef("pk"),
+                issue_module__deleted_at__isnull=True,
+            )
+            .values("issue_module__module_id")
+            .annotate(cnt=Count("pk"))
+            .values("cnt")
+        )
         unstarted_issues = (
             Issue.issue_objects.filter(
                 state__group="unstarted",
@@ -186,6 +196,17 @@ class ModuleViewSet(BaseViewSet):
             .annotate(unstarted_estimate_point=Sum(Cast("estimate_point__value", FloatField())))
             .values("unstarted_estimate_point")[:1]
         )
+        unreview_estimate_point = (
+            Issue.issue_objects.filter(
+                estimate_point__estimate__type="points",
+                state__group="unstarted",
+                issue_module__module_id=OuterRef("pk"),
+                issue_module__deleted_at__isnull=True,
+            )
+            .values("issue_module__module_id")
+            .annotate(unreview_estimate_point=Sum(Cast("estimate_point__value", FloatField())))
+            .values("unreview_estimate_point")[:1]
+        )
         started_estimate_point = (
             Issue.issue_objects.filter(
                 estimate_point__estimate__type="points",
@@ -234,6 +255,7 @@ class ModuleViewSet(BaseViewSet):
                 )
             )
             .annotate(started_issues=Coalesce(Subquery(started_issues[:1]), Value(0, output_field=IntegerField())))
+            .annotate(review_issues=Coalesce(Subquery(review_issues[:1]), Value(0, output_field=IntegerField())))
             .annotate(
                 unstarted_issues=Coalesce(
                     Subquery(unstarted_issues[:1]),
@@ -257,6 +279,12 @@ class ModuleViewSet(BaseViewSet):
             .annotate(
                 started_estimate_points=Coalesce(
                     Subquery(started_estimate_point),
+                    Value(0, output_field=FloatField()),
+                )
+            )
+            .annotate(
+                review_estimate_points=Coalesce(
+                    Subquery(review_estimate_point),
                     Value(0, output_field=FloatField()),
                 )
             )

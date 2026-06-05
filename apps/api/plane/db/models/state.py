@@ -15,6 +15,7 @@ class StateGroup(models.TextChoices):
     BACKLOG = "backlog", "Backlog"
     UNSTARTED = "unstarted", "Unstarted"
     STARTED = "started", "Started"
+    REVIEW = "review", "To be Reviewed"
     COMPLETED = "completed", "Completed"
     CANCELLED = "cancelled", "Cancelled"
     TRIAGE = "triage", "Triage"
